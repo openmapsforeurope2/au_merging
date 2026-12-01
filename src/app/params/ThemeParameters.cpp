@@ -26,6 +26,7 @@ namespace params{
 		_initParameter( NATIONAL_LEVEL_NAME, "NATIONAL_LEVEL_NAME" );
 		_initParameter( SHN_NAME, "SHN_NAME" );
 		_initParameter( SHN_UPPER_NAME, "SHN_UPPER_NAME" );
+		_initParameter( LAND_COVER_TYPE_NAME, "LAND_COVER_TYPE_NAME" );
 		
 		_initParameter( SLIM_SURFACE_WIDTH, "SLIM_SURFACE_WIDTH" );
 		_initParameter( SMALL_SURFACE_AREA, "SMALL_SURFACE_AREA" );

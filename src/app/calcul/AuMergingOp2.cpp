@@ -286,6 +286,7 @@ namespace calcul{
         // app parameters
         params::ThemeParameters* themeParameters = params::ThemeParametersS::getInstance();
         std::string const shnName = themeParameters->getValue( SHN_NAME ).toString();
+        std::string const landCoverTypeName = themeParameters->getValue( LAND_COVER_TYPE_NAME ).toString();
         double const slimSurfaceWidth = themeParameters->getValue( SLIM_SURFACE_WIDTH ).toDouble();
         double const smallSurfaceArea = themeParameters->getValue( SMALL_SURFACE_AREA ).toDouble();
         double const snapTolerance = themeParameters->getValue( SNAP_TOLERANCE ).toDouble();
@@ -303,7 +304,7 @@ namespace calcul{
 
             std::set<std::string> sSourceShns = _getSourceShns(*sit);
 
-            ign::geometry::GeometryPtr mergedGeom ;
+            std::map<std::string, ign::geometry::GeometryPtr> mLandCoverMergedGeom;
             for (std::set<std::string>::const_iterator sit2 =  sSourceShns.begin() ; sit2 != sSourceShns.end() ; ++sit2)
             {
                 //DEBUG
@@ -338,13 +339,20 @@ namespace calcul{
                 for ( size_t i = 0 ; i < fCollection.size() ; ++i ) 
                 {
                     ign::geometry::MultiPolygon const& featGeom = fCollection[i].getGeometry().asMultiPolygon();
+                    std::string const& featLandCoverType = fCollection[i].getAttribute(landCoverTypeName).toString();
 
-                    if( !mergedGeom ) {
-                        mergedGeom.reset( featGeom.clone() );
-                        continue;
+                    if( mLandCoverMergedGeom.find(featLandCoverType) == mLandCoverMergedGeom.end() ) {
+                        mLandCoverMergedGeom.insert(std::make_pair(featLandCoverType, ign::geometry::GeometryPtr(featGeom.clone())));
                     }
 
-                    ign::geometry::GeometryPtr snappedGeomPtr( ign::geometry::algorithm::SnapOpGeos::SnapTo( *mergedGeom, featGeom, snapTolerance ) ) ;
+                    ign::geometry::GeometryPtr* mergedGeomPtrPtr = &mLandCoverMergedGeom[featLandCoverType];
+
+                    // if( !mergedGeom ) {
+                    //     mergedGeom.reset( featGeom.clone() );
+                    //     continue;
+                    // }
+
+                    ign::geometry::GeometryPtr snappedGeomPtr( ign::geometry::algorithm::SnapOpGeos::SnapTo( **mergedGeomPtrPtr, featGeom, snapTolerance ) ) ;
                     if (!snappedGeomPtr->equals(featGeom)) {
                         _logger->log(epg::log::ERROR, "Snapped geometry is different from original for object shn : " + *sit2);
 
@@ -353,7 +361,7 @@ namespace calcul{
                         _shapeLogger->writeFeature( "snapped", fSnapped );
                     }
 
-                    ign::geometry::GeometryPtr mergedGeomTemp( mergedGeom->Union( *snappedGeomPtr ) ) ;
+                    ign::geometry::GeometryPtr mergedGeomTemp( (*mergedGeomPtrPtr)->Union( *snappedGeomPtr ) ) ;
 
                     //DEBUG
                     // _logger->log(epg::log::DEBUG, "<<<<<<<<<<<<<UNION>>>>>>>>>>>>>>>");
@@ -365,52 +373,64 @@ namespace calcul{
                         _logger->log(epg::log::ERROR, "Union is not a polygon with object shn : " + *sit2);
                         continue;
                     }
-                    mergedGeom.reset( mergedGeomTemp.release() );
+                    (*mergedGeomPtrPtr).reset( mergedGeomTemp.release() );
                 }
             }
 
-            if( !mergedGeom || mergedGeom->isNull() ) {
+            if( mLandCoverMergedGeom.empty() ) {
                 _logger->log(epg::log::ERROR, "Merged surface is null for object with shn : " + *sit);
                 continue;
             }
-            if( mergedGeom->isPolygon() ) mergedGeom.reset( mergedGeom->asPolygon().toMulti() );
-            if( !mergedGeom->isMultiPolygon() ) {
-                _logger->log(epg::log::ERROR, "Merged surface is not a multipolygon for object with shn : " + *sit);
-                continue;
-            }
 
-            ign::feature::Feature fTarget = _fsTarget->newFeature();
-            _getFeatureFromBasicTables(*sit, fTarget, false);
-            fTarget.setGeometry(*mergedGeom);
-            _shapeLogger->writeFeature( "result", fTarget );
-
-            ign::geometry::MultiPolygon const& mergedMp = mergedGeom->asMultiPolygon();
-            for ( size_t i = 0 ; i < mergedMp.numGeometries() ; ++i )
+            for( std::map<std::string, ign::geometry::GeometryPtr>::iterator mit = mLandCoverMergedGeom.begin() ; mit != mLandCoverMergedGeom.end() ; ++mit )
             {
-                for ( size_t j = 0 ; j < mergedMp.polygonN(i).numRings() ; ++j )
+                if( mit->second->isNull() ) {
+                    _logger->log(epg::log::ERROR, "Merged surface is null for object with shn : " + *sit);
+                    continue;
+                }
+
+                if( mit->second->isPolygon() ) mit->second.reset( mit->second->asPolygon().toMulti() );
+                if( !mit->second->isMultiPolygon() ) {
+                    _logger->log(epg::log::ERROR, "Merged surface is not a multipolygon for object with shn : " + *sit);
+                    continue;
+                }
+
+                ign::feature::Feature fTarget = _fsTarget->newFeature();
+                _getFeatureFromBasicTables(*sit, fTarget, false);
+                fTarget.setGeometry(*mit->second);
+                fTarget.setAttribute(landCoverTypeName, ign::data::String(mit->first));
+                _shapeLogger->writeFeature( "result", fTarget );
+
+                ign::geometry::MultiPolygon const& mergedMp = mit->second->asMultiPolygon();
+                for ( size_t i = 0 ; i < mergedMp.numGeometries() ; ++i )
                 {
-                    bool errorFound = false;
-                    if (epg::tools::geometry::isSlimSurface(mergedMp.polygonN(i).ringN(j), slimSurfaceWidth)) {
-                        _logger->log(epg::log::WARN, "Slim surface detected : " + mergedMp.polygonN(i).ringN(j).toString());
-                        errorFound = true;
-                    }
-                    double area = abs(epg::tools::geometry::getArea(mergedMp.polygonN(i).ringN(j)));
-                    if (area < smallSurfaceArea) {
-                        _logger->log(epg::log::WARN, "Small surface detected : " + mergedMp.polygonN(i).ringN(j).toString());
-                        errorFound = true;
-                    }
-                    if (errorFound) {
-                        ign::feature::Feature featLog;
-                        featLog.setGeometry(mergedMp.polygonN(i).ringN(j));
-                        _shapeLogger->writeFeature( "small_or_slim_surface", featLog );
+                    for ( size_t j = 0 ; j < mergedMp.polygonN(i).numRings() ; ++j )
+                    {
+                        bool errorFound = false;
+                        if (epg::tools::geometry::isSlimSurface(mergedMp.polygonN(i).ringN(j), slimSurfaceWidth)) {
+                            _logger->log(epg::log::WARN, "Slim surface detected : " + mergedMp.polygonN(i).ringN(j).toString());
+                            errorFound = true;
+                        }
+                        double area = abs(epg::tools::geometry::getArea(mergedMp.polygonN(i).ringN(j)));
+                        if (area < smallSurfaceArea) {
+                            _logger->log(epg::log::WARN, "Small surface detected : " + mergedMp.polygonN(i).ringN(j).toString());
+                            errorFound = true;
+                        }
+                        if (errorFound) {
+                            ign::feature::Feature featLog;
+                            featLog.setGeometry(mergedMp.polygonN(i).ringN(j));
+                            _shapeLogger->writeFeature( "small_or_slim_surface", featLog );
+                        }
                     }
                 }
-            }
-            //DEBUG
-            // _logger->log(epg::log::DEBUG, "pouet");
-            // _logger->log(epg::log::DEBUG, fTarget.getGeometry().toString());
+                //DEBUG
+                // _logger->log(epg::log::DEBUG, "pouet");
+                // _logger->log(epg::log::DEBUG, fTarget.getGeometry().toString());
 
-            _fsTarget->createFeature( fTarget ) ;
+                _fsTarget->createFeature( fTarget ) ;
+            }
+
+          
         }
     }
 }
